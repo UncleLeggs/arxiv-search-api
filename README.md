@@ -123,6 +123,59 @@ GET /api/v1/search
 Errors always come back as `{ "error": "..." }` with a matching HTTP status
 (`400` invalid query, `401` bad `api_key`, `502`/`504` upstream problems).
 
+## MCP server
+
+The same engine is also exposed over the
+[Model Context Protocol](https://modelcontextprotocol.io), so an agent can search arXiv
+as a tool rather than through HTTP. **One engine, two front doors** — a tool call gets the
+identical validation, request coalescing, rate limiting and caching as a REST request.
+
+```bash
+npm run build
+npm run mcp:start      # stdio; or `npm run mcp` to run from source
+```
+
+Point a client at the compiled binary:
+
+```jsonc
+{
+  "mcpServers": {
+    "arxiv-search": {
+      "command": "node",
+      "args": ["/absolute/path/to/arxiv-search-api/dist/mcp/server.js"]
+    }
+  }
+}
+```
+
+### Tools
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `search_arxiv` | `query`, `title`, `author`, `category`, `id_list`, `sort_by`, `page`, `num` — at least one filter | Search arXiv. Filters combine with `AND`. |
+| `get_arxiv_paper` | `arxiv_id` | Full metadata for one paper. |
+
+Both are annotated `readOnlyHint` and `openWorldHint`: they only read, and from the live
+internet. Each returns a readable text block *and* `structuredContent`, so a model can
+either quote the prose or work with the fields.
+
+### Two details that matter for agents
+
+**Failures come back as tool results, not protocol errors.** An upstream 503 or a bad
+category returns `isError: true` with the message in the content block, so the model can
+read what went wrong and fix its own call. Throwing instead would surface a transport
+error it cannot learn from.
+
+**Error messages use the tool's vocabulary, not the REST API's.** The HTTP endpoint calls
+the free-text field `q`; the tool calls it `query`. An early version told the model to
+"provide at least one of: q, title, …", which would have sent it to invent a `q`
+parameter the schema does not have and fail validation on the retry. The check now runs
+against the MCP names before delegating.
+
+> **stdio note.** On a stdio transport, stdout *is* the protocol channel — anything
+> written there that is not JSON-RPC corrupts the stream. Every diagnostic in the server
+> goes to stderr.
+
 ## How it works
 
 ```
@@ -163,6 +216,9 @@ src/
   app.ts                 Express app: routing, api_key gate, error handler
   server.ts              listen + graceful shutdown
   lib/{cache,http,errors,single-flight}.ts
+  mcp/
+    server.ts            MCP server: tool registration + stdio transport
+    tools.ts             tool schemas, rendering, and the engine calls
   engines/arxiv/
     params.ts            query contract (zod) + arXiv query builder
     parse.ts             Atom XML → normalized results
@@ -184,6 +240,8 @@ SearchAPI's own catalogue grows.
 | `npm run build`    | Type-check + compile to `dist/`.      |
 | `npm start`        | Run the compiled server.              |
 | `npm test`         | Run the Vitest suite.                 |
+| `npm run mcp`      | Run the MCP server from source.       |
+| `npm run mcp:start`| Run the compiled MCP server.          |
 | `npm run typecheck`| Type-check only.                      |
 
 ## Deploy
