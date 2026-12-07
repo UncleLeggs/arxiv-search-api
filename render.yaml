@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: arxiv-search-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 8080
+      # Leave DEMO_API_KEY unset to run the demo fully open.
+      # Set it in the dashboard to require an api_key (never commit a real key).
+      - key: MIN_UPSTREAM_INTERVAL_MS
+        value: 1000
+      - key: CACHE_TTL_MS
+        value: 300000
