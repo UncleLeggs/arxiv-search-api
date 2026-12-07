@@ -7,6 +7,7 @@ import type { Express } from 'express';
 const xml = readFileSync(join(__dirname, 'fixtures', 'arxiv-multi.xml'), 'utf8');
 
 let app: Express;
+let fetchStub: ReturnType<typeof vi.fn>;
 
 beforeAll(async () => {
   // Make the limiter instant and import config fresh with these settings.
@@ -15,10 +16,13 @@ beforeAll(async () => {
   delete process.env.DEMO_API_KEY;
 
   // Stub the arXiv upstream so the test is deterministic and offline.
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(xml, { status: 200 })),
-  );
+  // A small delay keeps a flight open long enough for concurrent callers
+  // to pile onto it, which is what the coalescing test needs.
+  fetchStub = vi.fn(async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    return new Response(xml, { status: 200 });
+  });
+  vi.stubGlobal('fetch', fetchStub);
 
   const mod = await import('../src/app');
   app = mod.createApp();
@@ -77,5 +81,33 @@ describe('GET /api/v1/search', () => {
     expect(res.status).toBe(200);
     expect(res.body.engines).toContain('arxiv');
     expect(res.body.endpoint).toBe('/api/v1/search');
+  });
+
+  // CACHE_TTL_MS is 0 here, so the cache is off and request coalescing is
+  // the only thing that can hold this to a single upstream call.
+  it('coalesces concurrent identical queries into one upstream call', async () => {
+    const before = fetchStub.mock.calls.length;
+
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        request(app).get('/api/v1/search?engine=arxiv&q=coalesce+me'),
+      ),
+    );
+
+    expect(fetchStub.mock.calls.length - before).toBe(1);
+    expect(responses.map((r) => r.status)).toEqual(Array(6).fill(200));
+    expect(new Set(responses.map((r) => r.body.organic_results.length)).size).toBe(1);
+  });
+
+  it('still makes one upstream call per distinct query', async () => {
+    const before = fetchStub.mock.calls.length;
+
+    await Promise.all(
+      ['alpha', 'beta', 'gamma'].map((q) =>
+        request(app).get(`/api/v1/search?engine=arxiv&q=${q}+distinct`),
+      ),
+    );
+
+    expect(fetchStub.mock.calls.length - before).toBe(3);
   });
 });

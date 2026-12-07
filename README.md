@@ -129,15 +129,29 @@ Errors always come back as `{ "error": "..." }` with a matching HTTP status
 request ──▶ validate (zod) ──▶ build arXiv query ──▶ cache?
                                                        │ miss
                                                        ▼
-                                          rate-limited fetch (arXiv Atom API)
-                                                       │
-                                          parse Atom XML ──▶ normalize ──▶ cache
-                                                       │
+                                           single flight: already fetching
+                                           this exact URL? wait for it ─────┐
+                                                       │ no                 │
+                                                       ▼                    │
+                                           rate-limited fetch (arXiv Atom)  │
+                                                       │                    │
+                                           parse Atom XML ──▶ cache         │
+                                                       │ ◀──────────────────┘
 request ◀────────── SearchAPI-shaped JSON envelope ◀───┘
 ```
 
 - **Validation** — [zod](https://zod.dev) schema; bad input is a clean `400`, never a stack trace.
-- **Politeness** — a single-flight rate limiter spaces upstream calls (`MIN_UPSTREAM_INTERVAL_MS`), a TTL+LRU cache serves repeats instantly, and every call carries a descriptive `User-Agent`.
+- **Politeness** — three separate mechanisms, in order of how much they save:
+  - *Request coalescing* ([`single-flight.ts`](src/lib/single-flight.ts)) — concurrent
+    requests for the same upstream URL share **one** fetch. A cache alone cannot do this:
+    the check and the fill are two steps, and the `await` between them is a scheduling
+    point, so without coalescing N simultaneous callers all miss and all call arXiv.
+    Measured, cache off: 6 concurrent identical requests cost **1** upstream call, down
+    from 6.
+  - *Rate limiting* — spaces whatever calls remain by `MIN_UPSTREAM_INTERVAL_MS`.
+  - *Caching* — a TTL+LRU cache serves later repeats instantly.
+
+  Every call also carries a descriptive `User-Agent`, as arXiv's terms ask.
 - **Resilience** — upstream timeouts (`AbortController`) and non-200s become `504`/`502`, not hangs.
 - **Parsing** — [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) with namespace stripping; handles single-vs-many authors/categories, hard-wrapped abstracts, and optional `doi`/`journal_ref`.
 
@@ -148,14 +162,14 @@ src/
   config.ts              env-driven config, safe defaults
   app.ts                 Express app: routing, api_key gate, error handler
   server.ts              listen + graceful shutdown
-  lib/{cache,http,errors}.ts
+  lib/{cache,http,errors,single-flight}.ts
   engines/arxiv/
     params.ts            query contract (zod) + arXiv query builder
     parse.ts             Atom XML → normalized results
     index.ts             orchestration + response envelope
     types.ts             result shapes
                          (HTTP fetch + rate limiting are shared in lib/http.ts)
-test/                    parser, params and HTTP tests (real arXiv fixtures)
+test/                    parser, params, HTTP and coalescing tests (real arXiv fixtures)
 ```
 
 The engine lives under `src/engines/arxiv/` precisely so a second engine

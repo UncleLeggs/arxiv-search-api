@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { config } from '../../config';
 import { TtlCache } from '../../lib/cache';
 import { RateLimiter, fetchText } from '../../lib/http';
+import { SingleFlight } from '../../lib/single-flight';
 import type { OrganicResult, ParsedFeed } from './types';
 import { parseArxivFeed } from './parse';
 import {
@@ -12,6 +13,44 @@ import {
 
 const cache = new TtlCache<ParsedFeed>(config.cache.ttlMs, config.cache.max);
 const limiter = new RateLimiter(config.arxiv.minIntervalMs);
+
+/** The feed, plus how long getting it actually took. */
+interface FetchOutcome {
+  feed: ParsedFeed;
+  requestMs: number;
+  parseMs: number;
+}
+
+const flights = new SingleFlight<FetchOutcome>();
+
+/**
+ * Runs inside a SingleFlight, so only one call per source URL is in here
+ * at a time. Returns the timings alongside the feed: a coalesced follower
+ * reports the upstream timing of the call that actually produced its
+ * data, which is more honest than reporting zero as a cache hit would.
+ */
+async function fetchAndCache(sourceUrl: string): Promise<FetchOutcome> {
+  // Double-check. Between missing the cache and winning the flight, the
+  // previous leader may have filled it — then there is nothing to do.
+  const cached = cache.get(sourceUrl);
+  if (cached) return { feed: cached, requestMs: 0, parseMs: 0 };
+
+  const t0 = performance.now();
+  const xml = await limiter.schedule(() =>
+    fetchText(sourceUrl, {
+      timeoutMs: config.arxiv.timeoutMs,
+      userAgent: config.arxiv.userAgent,
+    }),
+  );
+  const requestMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  const feed = parseArxivFeed(xml);
+  const parseMs = performance.now() - t1;
+
+  cache.set(sourceUrl, feed);
+  return { feed, requestMs, parseMs };
+}
 
 export interface SearchContext {
   /** The public URL of the incoming request, echoed into search_metadata. */
@@ -71,27 +110,11 @@ export async function runArxivSearch(
 ): Promise<SearchResponse> {
   const sourceUrl = buildUpstreamUrl(params);
 
-  // --- fetch (rate-limited, cached) + parse, each timed separately ---
-  let requestMs = 0;
-  let parseMs = 0;
-  let feed = cache.get(sourceUrl);
-
-  if (!feed) {
-    const t0 = performance.now();
-    const xml = await limiter.schedule(() =>
-      fetchText(sourceUrl, {
-        timeoutMs: config.arxiv.timeoutMs,
-        userAgent: config.arxiv.userAgent,
-      }),
-    );
-    requestMs = performance.now() - t0;
-
-    const t1 = performance.now();
-    feed = parseArxivFeed(xml);
-    parseMs = performance.now() - t1;
-
-    cache.set(sourceUrl, feed);
-  }
+  // --- serve from cache, or coalesce onto one rate-limited fetch ---
+  const cached = cache.get(sourceUrl);
+  const { feed, requestMs, parseMs } = cached
+    ? { feed: cached, requestMs: 0, parseMs: 0 }
+    : await flights.run(sourceUrl, () => fetchAndCache(sourceUrl));
 
   const totalMs = requestMs + parseMs;
   const hasPrev = params.page > 1;
