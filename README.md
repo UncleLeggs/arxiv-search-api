@@ -6,18 +6,7 @@
 
 Real-time [arXiv](https://arxiv.org) search, returned as clean, structured JSON — in the
 exact request/response contract that [SearchAPI.io](https://www.searchapi.io) uses for its
-144 search engines.
-
-**Live demo:** [`arxiv-search-api.onrender.com`](https://arxiv-search-api.onrender.com) · [run a query in your browser](https://arxiv-search-api.onrender.com/api/v1/search?engine=arxiv&q=retrieval+augmented+generation&num=3)
-
-```bash
-curl --get https://arxiv-search-api.onrender.com/api/v1/search \
-  -d engine="arxiv" \
-  -d q="retrieval augmented generation"
-```
-
-> Hosted on a free tier that sleeps when idle — the **first** request may take ~50s to
-> wake the service. Everything after it is fast (repeat queries are served from cache).
+140+ search engines.
 
 > **Why this exists.** SearchAPI.io covers Google Scholar, OpenAlex, Google Patents and
 > Google Dataset Search — but **not arXiv**, the single largest source of open-access
@@ -76,7 +65,7 @@ GET /api/v1/search
     "request_time_taken": 0.412,
     "parsing_time_taken": 0.003,
     "total_time_taken": 0.415,
-    "request_url": "https://arxiv-search-api.onrender.com/api/v1/search?engine=arxiv&q=retrieval+augmented+generation&num=1",
+    "request_url": "http://localhost:8080/api/v1/search?engine=arxiv&q=retrieval+augmented+generation&num=1",
     "source_url": "https://export.arxiv.org/api/query?search_query=all%3A%22retrieval+augmented+generation%22&start=0&max_results=1&sortBy=relevance&sortOrder=descending"
   },
   "search_parameters": {
@@ -115,7 +104,7 @@ GET /api/v1/search
     "previous_page": null,
     "next_page": 2,
     "previous": null,
-    "next": "https://arxiv-search-api.onrender.com/api/v1/search?engine=arxiv&q=retrieval+augmented+generation&num=1&page=2"
+    "next": "http://localhost:8080/api/v1/search?engine=arxiv&q=retrieval+augmented+generation&num=1&page=2"
   }
 }
 ```
@@ -127,8 +116,11 @@ Errors always come back as `{ "error": "..." }` with a matching HTTP status
 
 The same engine is also exposed over the
 [Model Context Protocol](https://modelcontextprotocol.io), so an agent can search arXiv
-as a tool rather than through HTTP. **One engine, two front doors** — a tool call gets the
-identical validation, request coalescing, rate limiting and caching as a REST request.
+as a tool rather than through HTTP. **One engine, two front doors** — a tool call runs
+through the same validation, request coalescing, rate limiting and caching as a REST
+request. One difference is deliberate: `num` is a schema *maximum* here rather than the
+REST side's silent clamp, so a model reads the 1–100 limit off the schema before it
+calls instead of inferring it from a surprising result count.
 
 ```bash
 npm run build
@@ -225,7 +217,7 @@ src/
     index.ts             orchestration + response envelope
     types.ts             result shapes
                          (HTTP fetch + rate limiting are shared in lib/http.ts)
-test/                    parser, params, HTTP and coalescing tests (real arXiv fixtures)
+test/                    parser, params, HTTP, MCP and coalescing tests (real arXiv fixtures)
 ```
 
 The engine lives under `src/engines/arxiv/` precisely so a second engine
